@@ -7,6 +7,11 @@ const playerIds = ["p1", "p2"]
 const nijiColors = ["R", "O", "Y", "G", "B", "I", "V"]
 const textCardTypes = {other: "未設定", liver: "ライバーカード", event: "イベントカード", stage: "ステージカード", channel: "チャンネルカード"}
 const textCardClasses = ["太陽", "月", "彗星", "星"]
+function splitCardClasses(raw = "") {
+    return [...new Set(raw.normalize("NFKC").split(/[,、・/|]/u).map(value => value.trim()).filter(Boolean))]
+}
+function cardClasses(item) {return splitCardClasses(item?.className)}
+function cardClassInitials(classes) {return classes.map(value => Array.from(value)[0]).join("")}
 const CARD_TAG_LIMITS = {text: 2000, count: 50, tag: 100}
 function normalizeCardTags(raw) {
     const values = typeof raw === "string" ? raw.split(/[,，、]/u) : raw
@@ -41,7 +46,9 @@ function cardRestrictionHTML(item, className = "card-detail-restriction") {
     return `<p class="${escapeHTML(className)}">限定：${labels.map(escapeHTML).join(" / ")}</p>`
 }
 function deckCardAllowedByChannel(item, channel) {
-    if (!item || !channel || textCardType(channel) !== "channel" || !item.className || item.className !== channel.className) return false
+    if (!item || !channel || textCardType(channel) !== "channel") return false
+    const channelClasses = cardClasses(channel)
+    if (!cardClasses(item).some(value => channelClasses.includes(value))) return false
     if (!item.restriction) return true
     const channelTags = new Set(cardTags(channel)), channelName = channel.name.replace(/\s+/gu, "")
     return item.restriction.split(",").some(value => value === "同じ"
@@ -81,9 +88,12 @@ function normalizeBundledCardCsvRows(rows) {
         const key = readText("ID", 100, true)
         if (!/^[A-Za-z0-9_-]+$/.test(key) || ["__proto__", "prototype", "constructor"].includes(key)) fail("IDには半角英数字・ハイフン・アンダーバーを使い、予約語は避けてください。")
         if (keys.has(key)) fail("ID「" + key + "」が重複しています。")
-        const name = readText("カード名", 200, true), rawType = readText("種別", 40, true).toUpperCase(), rawClass = readText("クラス", 40).toUpperCase()
+        const name = readText("カード名", 200, true), rawType = readText("種別", 40, true).toUpperCase()
         if (!Object.hasOwn(BUNDLED_CARD_CSV_TYPES, rawType)) fail("種別「" + rawType + "」に対応していません。")
-        if (rawClass && !Object.hasOwn(BUNDLED_CARD_CSV_CLASSES, rawClass)) fail("クラス「" + rawClass + "」に対応していません。")
+        const classes = splitCardClasses(readText("クラス", 40).toUpperCase()).map(value => {
+            if (!Object.hasOwn(BUNDLED_CARD_CSV_CLASSES, value)) fail("クラス「" + value + "」に対応していません。")
+            return BUNDLED_CARD_CSV_CLASSES[value]
+        })
         const cardType = BUNDLED_CARD_CSV_TYPES[rawType]
         const number = (label, maximum) => {
             const raw = value(label).trim()
@@ -111,7 +121,7 @@ function normalizeBundledCardCsvRows(rows) {
         const irisOne = hasIrisOne ? value("アイリスワン").trim() : "F"
         if (irisOne !== "T" && irisOne !== "F") fail("アイリスワンはTまたはFで指定してください。")
         keys.add(key)
-        cards.push({key, name, text, cardType, className: rawClass ? BUNDLED_CARD_CSV_CLASSES[rawClass] : "",
+        cards.push({key, name, text, cardType, className: [...new Set(classes)].join(","),
             cost: cardType === "channel" ? null : cost, power: cardType === "liver" ? power : null,
             colors, tags, restriction, irisOne: irisOne === "T", sourceRow: row.rowNumber})
     }
@@ -277,7 +287,7 @@ function addBundledCardsToState(candidate) {
     return {added: missing.length, updated: updated.length, limitReached: false}
 }
 function libraryCardSummary(item) {
-    const parts = [item.sourceCardKey, textCardTypes[textCardType(item)], item.className]
+    const parts = [item.sourceCardKey, textCardTypes[textCardType(item)], cardClasses(item).join("・")]
     if (textCardType(item) !== "channel" && item.cost !== undefined && item.cost !== null) parts.push(`レベル ${item.cost}`)
     if (textCardType(item) === "liver" && item.power !== undefined && item.power !== null) parts.push(`パワー ${item.power}`)
     return parts.filter(Boolean).join(" / ")
@@ -1366,9 +1376,8 @@ function cardTypeSideLabelHTML(item) {
 function textCardFaceHTML(item, className = "card-body", powerOverride = undefined) {
     const type = textCardType(item)
     const cost = type === "channel" || item.cost === undefined || item.cost === null ? "" : `<span class="text-card-stat text-card-cost" title="レベル ${escapeHTML(item.cost)}">${escapeHTML(item.cost)}</span>`
-    const classNameText = (item.className || "").trim()
-    const initial = Array.from(classNameText)[0] || ""
-    const cardClass = initial ? `<span class="text-card-stat text-card-class" title="クラス ${escapeHTML(classNameText)}">${escapeHTML(initial)}</span>` : ""
+    const classes = cardClasses(item)
+    const cardClass = classes.length ? `<span class="text-card-stat text-card-class${classes.length > 2 ? " text-card-class-compact" : ""}" title="クラス ${escapeHTML(classes.join("・"))}">${escapeHTML(cardClassInitials(classes))}</span>` : ""
     const powerValue = powerOverride === undefined ? item.power : powerOverride
     const power = type === "liver" && powerValue !== undefined && powerValue !== null ? `<span class="text-card-stat text-card-power" title="パワー ${escapeHTML(powerValue)}">${escapeHTML(powerValue)}</span>` : ""
     return `<span class="${className} text-card-face">${cost}${cardClass}<span class="card-symbol" aria-hidden="true">◇</span><strong class="text-card-name">${escapeHTML(item.name)}</strong>${liverColorBandsHTML(item)}${cardTypeSideLabelHTML(item)}${power}</span>`
@@ -1388,9 +1397,10 @@ function cardDetailFields(item = {}, definitionId = "") {
     const type = textCardType(item)
     const inputId = field => definitionId ? `cardDetail_${definitionId}_${field}` : {cost: "newCardCost", className: "newCardClass", cardType: "newCardType", power: "newCardPower", colors: "newCardColors", tags: "newCardTags", restriction: "newCardRestriction"}[field]
     const attributes = field => `id="${inputId(field)}"${definitionId ? ` data-catalog-detail="${field}" data-definition="${definitionId}"` : ""}`
-    const classValue = item.className || ""
-    const oldClass = classValue && !textCardClasses.includes(classValue) ? `<option value="${escapeHTML(classValue)}" selected disabled>旧設定：${escapeHTML(classValue)}</option>` : ""
-    const classes = ["", ...textCardClasses].map(value => `<option value="${value}" ${classValue === value ? "selected" : ""}>${value || "未設定"}</option>`).join("")
+    const selectedClasses = cardClasses(item)
+    const legacyClasses = selectedClasses.filter(value => !textCardClasses.includes(value))
+    const classes = textCardClasses.map(value => `<label class="card-color-choice"><input type="checkbox" value="${value}" ${definitionId ? `data-catalog-class data-definition="${definitionId}"` : ""} ${selectedClasses.includes(value) ? "checked" : ""}>${value}</label>`).join("")
+    const classFields = `<fieldset id="${inputId("className")}" class="card-color-fields"><legend>クラス <span>複数選択可</span></legend><div class="card-color-choices">${classes}</div>${legacyClasses.length ? `<p class="help-note">旧設定：${escapeHTML(legacyClasses.join("・"))}</p>` : ""}</fieldset>`
     const types = Object.entries(textCardTypes).map(([value, label]) => `<option value="${value}" ${type === value ? "selected" : ""}>${label}</option>`).join("")
     const selectedColors = Array.isArray(item.colors) ? item.colors : []
     const colors = nijiColors.map(color => {
@@ -1398,11 +1408,15 @@ function cardDetailFields(item = {}, definitionId = "") {
         const data = definitionId ? `data-catalog-color="${color}" data-definition="${definitionId}"` : `data-new-card-color="${color}"`
         return `<label class="card-color-choice"><input id="${colorId}" type="checkbox" ${data} value="${color}" aria-label="${colorNames[color]}（${color}）" ${selectedColors.includes(color) ? "checked" : ""} ${type === "liver" ? "" : "disabled"}><span class="card-color-swatch color-${color.toLowerCase()}" aria-hidden="true"></span><span>${colorNames[color]}</span></label>`
     }).join("")
-    return `<div class="card-detail-fields ${definitionId ? "catalog-card-details" : "new-text-card-details"}"><label>カード種別<select ${attributes("cardType")}>${types}</select></label><label>レベル<input ${attributes("cost")} type="number" min="0" max="999" step="1" value="${type === "channel" ? "" : (item.cost ?? "")}" placeholder="${type === "channel" ? "レベルなし" : "未設定"}" ${type === "channel" ? "disabled" : ""}></label><label>クラス<select ${attributes("className")}>${oldClass}${classes}</select></label><label>パワー<input ${attributes("power")} type="number" min="0" max="999999" step="1" value="${item.power ?? ""}" placeholder="未設定" ${type === "liver" ? "" : "disabled"}></label></div><label class="card-tag-field">タグ（カンマ区切り・#なし）<input ${attributes("tags")} type="text" maxlength="2000" value="${escapeHTML((item.tags || []).join(", "))}" placeholder="囚人, JK" aria-label="カードのタグ（カンマ区切り・#なし）" ${cardTypeSupportsTags(type) ? "" : "disabled"}></label><label class="card-tag-field">限定（カンマ区切り・#なし）<input ${attributes("restriction")} type="text" maxlength="2000" value="${escapeHTML(item.restriction || "")}" placeholder="同じ, 学園, 月ノ美兎" aria-label="カードの限定（カンマ区切り・#なし）"></label><fieldset id="${inputId("colors")}" class="card-color-fields" ${type === "liver" ? "" : "disabled"}><legend>ライバーの色 <span>複数選択可</span></legend><div class="card-color-choices">${colors}</div></fieldset>`
+    return `<div class="card-detail-fields ${definitionId ? "catalog-card-details" : "new-text-card-details"}"><label>カード種別<select ${attributes("cardType")}>${types}</select></label><label>レベル<input ${attributes("cost")} type="number" min="0" max="999" step="1" value="${type === "channel" ? "" : (item.cost ?? "")}" placeholder="${type === "channel" ? "レベルなし" : "未設定"}" ${type === "channel" ? "disabled" : ""}></label><label>パワー<input ${attributes("power")} type="number" min="0" max="999999" step="1" value="${item.power ?? ""}" placeholder="未設定" ${type === "liver" ? "" : "disabled"}></label></div>${classFields}<label class="card-tag-field">タグ（カンマ区切り・#なし）<input ${attributes("tags")} type="text" maxlength="2000" value="${escapeHTML((item.tags || []).join(", "))}" placeholder="囚人, JK" aria-label="カードのタグ（カンマ区切り・#なし）" ${cardTypeSupportsTags(type) ? "" : "disabled"}></label><label class="card-tag-field">限定（カンマ区切り・#なし）<input ${attributes("restriction")} type="text" maxlength="2000" value="${escapeHTML(item.restriction || "")}" placeholder="同じ, 学園, 月ノ美兎" aria-label="カードの限定（カンマ区切り・#なし）"></label><fieldset id="${inputId("colors")}" class="card-color-fields" ${type === "liver" ? "" : "disabled"}><legend>ライバーの色 <span>複数選択可</span></legend><div class="card-color-choices">${colors}</div></fieldset>`
 }
 function readCardDetailColors(definitionId = "") {
     const selector = definitionId ? `[data-catalog-color][data-definition="${definitionId}"]:checked` : "[data-new-card-color]:checked"
     return parseCardDetail("colors", [...document.querySelectorAll(selector)].map(element => element.dataset.catalogColor || element.dataset.newCardColor))
+}
+function readCardDetailClasses(definitionId = "") {
+    const id = definitionId ? `cardDetail_${definitionId}_className` : "newCardClass"
+    return [...byId(id).querySelectorAll("input:checked")].map(element => element.value).join(",")
 }
 function syncCardDetailFields(item, definitionId = "") {
     const type = textCardType(item)
@@ -1432,8 +1446,9 @@ function parseCardDetail(field, raw) {
     if (typeof raw !== "string") throw new Error("入力値が正しくありません。")
     const value = raw.trim()
     if (field === "className") {
-        if (value !== "" && !textCardClasses.includes(value)) throw new Error("クラスは太陽・月・彗星・星から選んでください。")
-        return value
+        const classes = splitCardClasses(value)
+        if (classes.some(name => !textCardClasses.includes(name))) throw new Error("クラスは太陽・月・彗星・星から選んでください。")
+        return classes.join(",")
     }
     if (field === "cardType") {
         if (!Object.hasOwn(textCardTypes, value)) throw new Error("カード種別を選んでください。")
@@ -2110,7 +2125,7 @@ function addTextCard() {
     try {
         const sourceCardKey = parseCardId(byId("newCardId").value)
         const cardType = parseCardDetail("cardType", byId("newCardType").value || "other")
-        const details = {cardType, cost: cardType === "channel" ? null : parseCardDetail("cost", byId("newCardCost").value), className: parseCardDetail("className", byId("newCardClass").value), power: parseCardDetail("power", byId("newCardPower").value), colors: cardType === "liver" ? readCardDetailColors() : [], tags: cardTypeSupportsTags(cardType) ? parseCardDetail("tags", byId("newCardTags").value) : [], restriction: parseCardDetail("restriction", byId("newCardRestriction").value)}
+        const details = {cardType, cost: cardType === "channel" ? null : parseCardDetail("cost", byId("newCardCost").value), className: parseCardDetail("className", readCardDetailClasses()), power: parseCardDetail("power", byId("newCardPower").value), colors: cardType === "liver" ? readCardDetailColors() : [], tags: cardTypeSupportsTags(cardType) ? parseCardDetail("tags", byId("newCardTags").value) : [], restriction: parseCardDetail("restriction", byId("newCardRestriction").value)}
         const added = transact("文字カードを登録", () => {state.catalog[uid("definition")] = {name, text, asset: "", ...details, ...(sourceCardKey ? {sourceCardKey} : {})}})
         if (added) showCatalog()
         return added
@@ -2242,7 +2257,7 @@ function filteredDeckEntries() {
     const terms = normalize(deckEditorUi.query).trim().split(/\s+/).filter(Boolean)
     const entries = Object.entries(state.catalog).filter(([id, item]) => isDeckMainDefinition(id)
         && (!deckEditorUi.cardType || textCardType(item) === deckEditorUi.cardType)
-        && (!deckEditorUi.className || item.className === deckEditorUi.className)
+        && (!deckEditorUi.className || cardClasses(item).includes(deckEditorUi.className))
         && terms.every(term => normalize(`${item.name} ${item.sourceCardKey || ""} ${cardTags(item).map(tag => `#${tag}`).join(" ")} ${item.text || ""}`).includes(term)))
     if (deckEditorUi.sort === "registered") return entries
     const types = Object.keys(textCardTypes)
@@ -2537,12 +2552,14 @@ function deckExportTextCard(context, item, x, y, width, height) {
     deckExportBox(context, x, y, width, height, 8, gradient, "#bacbd9")
     deckExportColorBands(context, item, x, y, height)
     deckExportTypeSideLabel(context, item, x, y, height)
-    if (item.className) {
-        deckExportBox(context, x + width - 42, y + 8, 34, 30, 6, "#f1ebf9", "#d3c6e0")
-        context.fillStyle = "#695982"
+    const initials = cardClassInitials(cardClasses(item))
+    if (initials) {
         context.font = "800 19px system-ui, 'Yu Gothic', Meiryo, sans-serif"
+        const badgeWidth = Math.min(width - 56, Math.max(34, Math.ceil(context.measureText(initials).width) + 12))
+        deckExportBox(context, x + width - badgeWidth - 8, y + 8, badgeWidth, 30, 6, "#f1ebf9", "#d3c6e0")
+        context.fillStyle = "#695982"
         context.textAlign = "center"
-        context.fillText(Array.from(item.className)[0], x + width - 25, y + 30)
+        context.fillText(initials, x + width - badgeWidth / 2 - 8, y + 30, badgeWidth - 8)
     }
     context.fillStyle = "#b8cfde"
     context.font = channel ? "700 63px system-ui, sans-serif" : "700 49px system-ui, sans-serif"
@@ -2810,7 +2827,7 @@ function deleteZone(id) {
     showSettings()
 }
 function showHelp() {
-    openModal("使い方と試作版の範囲", `<div class="help-content"><h3>最初に</h3><p>本アプリは、参考画像の配置を再現した非公式の手動シミュレータです。左にカラーライン7枠、中央にフィールド・セット・チャンネル・ステージ、右に山札とログ、手札のカラーライン側に、7色の位置を保って重ねるにじエリアを用意しています。相手の全フィールドは向かい合う配置で、上ににじエリア、下にフィールド、右にカラーライン、左に山札とログを表示します。初期手札の枚数は任意設定です。カードの効果、合法手、勝敗をプレイヤーが判断してください。</p><h3>カードとデッキを用意する</h3><p>標準のカードは最初から登録されており、すぐにデッキを作れます。起動時にdefault-cards.csvを読み込み、同じIDの標準カードも名前・効果・レベルなどを最新内容へ更新します。空欄やタグ削除も反映し、登録済み画像とCSVにない独自カードは保持します。標準カードの追加・更新はdefault-cards.csvで行います。独自カードは「カード登録」で画像を追加するか、文字カードを手入力できます。文字カードにはIDを入力・編集できます。ライバー・イベント・ステージ・チャンネルにはカンマ区切りでタグを登録でき、空白と#を除いて保存します。タグは詳細画面と検索に使い、カードの表面には表示しません。文字カードの種別はライバー・イベント・ステージ・チャンネル、クラスは太陽・月・彗星・星から選べます。左上にレベル、右上にクラスの頭文字、ライバーカードの右下にパワーを表示します。ライバーは7色から複数の色を設定でき、レベルの下から左端に沿って鮮やかな色帯を縦に表示します。画像カードも登録画面から種別と色を設定できます。チャンネルカードにレベルはありません。未設定の項目は表示しません。カード登録の一覧にはユーザーが追加したカードだけを12種類ずつ表示し、検索・種別の絞り込みと「編集」から変更できます。標準カードはデッキ管理のカード一覧から使えます。「デッキ管理」の専用ページで名前付きのデッキを複数保存できます。左にカードの詳細、中央にチャンネルとデッキ、右に追加用カード一覧を表示します。保存は盤面を変更せず、編集画面は開いたままです。盤面の「デッキを選ぶ」から保存デッキを山札とチャンネルへ反映してください。カード登録は両ページで共有します。「画像出力」では、カード画像・名前・ID・枚数を1枚のPNGにまとめます。「TXT出力」でデッキ名・チャンネル・カードのID・名前・枚数・並び順をテキストに保存できます。「TXT読込」で確認後、新しいデッキとして編集できます。標準カード以外を使う場合は、先にそのカードを登録してください。チャンネルの選択肢にはチャンネルカードだけを表示し、山札用のカード一覧には含めません。名前・ID検索、種別・クラスの絞り込み、並べ替えができ、ページ移動後も入力した枚数を保持します。中央のデッキ欄には編集中のカードと枚数を表示し、枚数を直接変更できます。その下には色別枚数と「レベル分布（コストカーブ）」を表示します。レベルごとにカードの枚数を集計し、未設定は別に表示します。チャンネルは含めず、追加・削除・枚数入力に合わせて更新します。編集画面でブラウザの戻るを押すとデッキ一覧へ戻り、未保存なら保存・破棄・編集に戻るを選べます。チャンネルに指定したカードは山札に含めず、手札などから移すこともできません。山札を作り、操作するプレイヤーの下にある「山札と手札」で、プレイヤーごとの「枚引く」から手札を用意します。この欄は選択・効果・履歴タブでも表示します。ターンを進める・元に戻す・やり直す・相手の表示切り替えは「基本操作」にあります。「上から確認」もプレイヤーごとに枚数を指定できます。盤面操作のプレイヤーごとの山札シャッフルで、指定した側の山札を並べ替えます。フィールドのライバーは右クリックでも、その1枚の縦横を切り替えられます。画像は長辺1200px以下に変換します。CSVの見出しはID・カード名・種別・クラス・レベル・パワー・色・タグ・限定・アイリスワン・効果の11項目です。アイリスワンはT、それ以外はFで指定します。デッキ一覧画像の自動切り出しと文字認識は入っていません。</p><h3>盤面を操作する</h3><p>カードをクリックして選択し、ゾーンへドラッグするか、左の「選択」タブから移動します。「選択」と「履歴」の間の「効果」タブでは、選択したカードの効果を読めます。開いたまま別のカードを選ぶと表示が切り替わります。余白からマウスをドラッグすると、盤面や一覧のカードを囲んで範囲選択できます。余白をクリックすると選択を解除し、選択が0枚になると基本操作に戻ります。未選択のカードをそのままドラッグして移動した場合は、移動後も未選択のままです。<kbd>Shift</kbd>＋クリックで同じ場所の連続したカードを選択でき、選択済みのカードは選択を解除します。<kbd>Ctrl</kbd>／<kbd>Cmd</kbd>＋クリックは1枚ずつ追加・解除します。フィールド・手札などのカードや山札・ログの一覧内のカードは、ダブルクリックで内容を拡大確認します。盤面の山札・ログはダブルクリックすると一覧を開きます。山は先頭が一番上です。手札やフィールドなど、別のゾーンから盤面の山札へドラッグすると、山札の一番上に戻ります。カードを同じゾーン内でドラッグすると、離した位置に並べ替えます。同じ位置に戻したときは履歴やリプレイの操作数には加えません。山札の一覧ではドラッグか位置番号の入力で順番を変更できます。一覧や上から確認のカードをダイアログの外へドラッグすると、そのプレイヤーの手札に戻ります。ステージの下の一覧にはステージ本体も表示し、一緒に選択・移動できます。一覧や上から確認でカードの内容を開いたときは、画面上部の戻るボタンで元の画面に戻れます。横向きはカード内の回転表示と「横」表示で確認できます。セットへの移動は初期設定で裏向きになります。セット・ステージは各1枚までです。2枚目を置くと、元のカードを表向き・縦向きでログへ送ります。ログは最後に送ったカードが先頭です。PCでは手札・フィールド・山札・セット・チャンネル・ステージ・ログの見出しをカードの左側に置き、縦方向を詰めています。セット・チャンネル・ステージ・ログは同じ高さに揃えています。手札・山札・ログの枚数は見出しの下に表示し、フィールドとカラーラインの枚数は表示しません。プレイヤーのカウンターは盤面の枠外の右にA・＋・数値・−・B・＋・数値・−の順で縦1列に表示します。自分側は山札・ログの右、相手の全フィールドではカラーラインの右に置き、−／＋で増減できます。通常カードはチャンネル欄へドラッグするか、移動先の「チャンネルの下」で重ねられます。「下 ○枚」で一覧を開き、各カードの「ログへ」で1枚ずつ取り除けます。チャンネルを先に設定してください。カラーラインは上から順番に並びます。基本操作の「カラーカードの初期化」で、両側のカラーカードを裏向きで戻せます。「カラーカードのシャッフル」は、両者のカラーライン上にあるカラーカードの順番を、それぞれランダムに並べ替えます。表裏やにじエリアのカードはそのままで、「元に戻す」で取り消せます。以前の保存データにある旧ゾーンは削除し、中の通常カードをログへ移します。</p><h3>山札を調べる</h3><p>「上から確認」は、指定枚数を見せるだけで山札の順序を変えません。確認したカードを山札の下や別のゾーンへ移すと、そのカードを確認一覧から外します。表示枚数は減り、未確認のカードを追加で見せません。「山札の一覧」はPCでは50枚ずつ、スマートフォンでは24枚ずつ表示し、ページを移っても選択を保持します。一覧のカードを選択し、「自分／相手 の 手札／フィールド／フィールド（横）／セット／ステージ／ログ／チャンネルの下」から送り先を選んで「移動」を押します。「山札の下へ」も使えます。ログからは「ログ」を除く同じ移動先と、「山札の下へ」「山札の上へ」を使えます。チャンネルの下の一覧・詳細からも手札やフィールドなどへ移せますが、同じチャンネルの下への移動は選択肢に含めません。手札へ移すと表向き・縦向きになります。「自分／相手」は操作側を基準にし、山札の上下へのボタンは元のプレイヤーの山札へ戻します。ダブルクリックでめくって確認した画面でも同じ操作ができます。盤面の山札を選ぶと、枚数を指定してドロー・上から確認・上からログへ移動できます。複数枚は選んだ順に並びます。</p><h3>手動のまま残す部分</h3><p>コスト支払い、発動条件、効果の適用、処理順序、構築条件、通常カードの初期配置、ターン開始時処理、勝敗は自動判定しません。7色のカラーカードの初期配置と、デッキ編集で指定したチャンネル1枚を用意します。フェイズのボタンも表示だけを変更します。引き直しは確認表示を挟まず実行し、チャンネルとカラーカードを残して通常カードを山札に集めます。「元に戻す」で取り消せます。「フィールドをすべて縦向きにする」はフィールド内だけに適用します。「次へ」はターン表示を進め、フェイズをスタートに戻します。操作側は切り替えません。ライバーを選ぶとパワーを変更でき、同名の別カードには影響しません。「元のパワーに戻す」で登録値に戻せます。変更したパワー・カード上のカウンター・一時メモは通常の移動では残り、引き直しと初期盤面への復帰でリセットします。手札や山へ移すと縦向きになります。必要に応じてプレイヤーが状態を修正してください。</p><h3>一人回しと相手フィールド</h3><p>初期状態では自分の盤面と、相手のカラーライン・にじエリアを表示します。両側に赤・橙・黄・緑・青・藍・紫を各1枚、裏向きで用意します。カラーカードを選び、同じボタンで「表にする／裏にする」を切り替えられます。カラーライン上のカラーカードは、ダブルクリック・右クリックでもその1枚の表裏を切り替えられます。「同じ色のにじエリアへ」で移動できます。にじエリア全体へのドラッグでも、同じ色の位置に表向きで置けます。空いた色の位置を詰めず、Rを最背面・Vを最前面に重ねます。「次へ」は自分のターン表示を進め、ドローなどの自動処理は行いません。基本操作の「相手の全フィールドを表示」を押すと、1台のPCで両方を操作できます。相手の全フィールドを表示しても「次へ」で操作側は変わりません。操作側は左側のプレイヤーボタンで切り替えます。相手をカラーだけの表示にすると、自分のターン操作に戻ります。相手のカラーライン・にじエリアは引き続き操作でき、他の相手カード・デッキ・カウンターも保持します。表示設定もJSON保存とブラウザ内保存に含めます。</p><p>相手を表示中は通常、操作側の手札だけを見せます。「両方の手札を表示する」で両方を見られます。一覧や拡大から相手の非公開カードも確認できるため、対戦相手から情報を保護する機能ではありません。通信対戦やCPU対戦は入っていません。</p><h3>初期盤面に戻す</h3><p>基本操作の「初期盤面に戻す」で、両側の山札とチャンネルを登録済みのデッキ設定から作り直し、7色をそれぞれのカラーラインに裏向きで戻します。手札・フィールド・セット・ステージ・ログ・にじエリアを空にし、カードのメモとカウンター、プレイヤーのカウンターもリセットします。ターン1のスタートフェイズに戻ります。カード登録、デッキ設定、相手の表示設定は残ります。手札はドローや引き直しで用意してください。「元に戻す」で直前の盤面に戻せます。</p><h3>リプレイを記録する</h3><p>盤面上部の「記録開始」を押して操作し、「記録終了」で完了します。最初の盤面と、その後のカード移動・表裏・縦横・カウンター・ターンなどを記録します。「再生」では一時停止、前後の操作への移動、再生位置を調整できます。「1ステップ」で操作ごとの時間を0.5〜5秒から選べます（初期値1.0秒）。実際の操作時間に関係なく、一定の間隔で進みます。再生中にフェイズが変わると、移動先のフェイズ名を自動でカットイン表示します。通常操作中や記録中には表示しません。山札の「上から確認」「すべて見る」や拡大確認も記録し、再生時にはその時に見たカードを、盤面に重なるカットインで表示します。カードの上に順番、下に名前を表示します。移動後も未確認のカードを追加で見せません。以前のリプレイも再生できますが、記録していなかった確認場面は表示できません。「操作に戻る」で再生前の盤面に戻ります。「リプレイ保存」ではユーザーが追加したカード情報・画像だけを含むJSONを保存し、標準カードはCSVから復元します。「リプレイ読込」で再生できます。通常のJSON保存と自動保存にもリプレイを含めます。1つの記録は${REPLAY_MAX_OPERATIONS}操作・100MBまでです。山札の確認と確認終了も操作数に含みます。画面動画・音声の録画ではなく、盤面操作の再現です。記録し直す前に、残すリプレイを保存してください。</p><h3>テキストカットイン</h3><p>記録中の「テキストカットイン」で、好きな文章を1ステップとして挟めます。記録後も再生位置を選び、「テキストを挿入」でその直後に追加できます。最初の盤面を選ぶと最初の操作の前に挿入します。文章は300文字まで、改行も可能です。テキストの場面では文章の編集と削除ができます。表示時間は「1ステップ」の設定に従い、最後のステップでは停止して表示を残します。カットインの「閉じる」は表示だけを隠し、記録の内容は残します。編集結果も自動保存・JSON保存に含めます。</p><h3>保存と巻き戻し</h3><p>ブラウザ内に自動保存を試みますが、ファイルの移動、別のブラウザ、保存領域の削除や制限によって復元できないことがあります。「JSON保存」でユーザーが追加したカード情報・画像と、デッキ・盤面・メモを保存できます。標準カードの情報は含めず、読込時にCSVから復元します。標準カードに加えた編集や画像もJSONには含めません。「読込」はそのファイルを復元します。履歴欄の「履歴を初期化」で、盤面を保ったまま履歴だけを消せます。元に戻す・やり直すは現在の起動中の直近80操作までです。操作ログは保存しますが、JSON読込後の履歴再生や巻き戻しには対応していません。</p><section class="mobile-only" style="flex-direction:column"><h3>スマートフォンの操作</h3><p>画面下の「基本操作」「選択」「効果」「履歴」で操作欄を開き、「盤面」で戻ります。カードをタップしてから「選択」を開くと、移動や表裏の変更、内容の確認ができます。「複数選択」をオンにするとカードをまとめて選べます。山札・ログの「一覧」からも、1枚を選んで「内容を確認」を開けます。カードが多いゾーンは横にスワイプできます。</p></section><h3>キー操作</h3><p><kbd>D</kbd> ドロー、<kbd>R</kbd> 向きを変更、<kbd>F</kbd> 表裏反転、<kbd>Ctrl</kbd>＋<kbd>Z</kbd> 元に戻す、<kbd>Ctrl</kbd>＋<kbd>X</kbd> やり直す、<kbd>Ctrl</kbd>＋<kbd>S</kbd> JSON保存。入力中やダイアログを開いている間は、盤面のキー操作を止めます。</p><h3>オフライン動作</h3><p>ローカルではフォルダ内のlaunch.batから起動してください。PC内のサーバーを経由して開き、default-cards.csvから標準カードを自動で読み込みます。CSVの取得以外にアプリから通信することはなく、データ保存・画像変換は端末内で行います。アカウントや外部APIは不要です。HTMLファイルを直接開いた以前の保存データは、その画面からJSON保存して、起動後の画面で読み込んでください。公式のカード画像やイラストは同梱していません。</p></div>`, "help")
+    openModal("使い方と試作版の範囲", `<div class="help-content"><h3>最初に</h3><p>本アプリは、参考画像の配置を再現した非公式の手動シミュレータです。左にカラーライン7枠、中央にフィールド・セット・チャンネル・ステージ、右に山札とログ、手札のカラーライン側に、7色の位置を保って重ねるにじエリアを用意しています。相手の全フィールドは向かい合う配置で、上ににじエリア、下にフィールド、右にカラーライン、左に山札とログを表示します。初期手札の枚数は任意設定です。カードの効果、合法手、勝敗をプレイヤーが判断してください。</p><h3>カードとデッキを用意する</h3><p>標準のカードは最初から登録されており、すぐにデッキを作れます。起動時にdefault-cards.csvを読み込み、同じIDの標準カードも名前・効果・レベルなどを最新内容へ更新します。空欄やタグ削除も反映し、登録済み画像とCSVにない独自カードは保持します。標準カードの追加・更新はdefault-cards.csvで行います。独自カードは「カード登録」で画像を追加するか、文字カードを手入力できます。文字カードにはIDを入力・編集できます。ライバー・イベント・ステージ・チャンネルにはカンマ区切りでタグを登録でき、空白と#を除いて保存します。タグは詳細画面と検索に使い、カードの表面には表示しません。文字カードの種別はライバー・イベント・ステージ・チャンネル、クラスは太陽・月・彗星・星から複数選べます。左上にレベル、右上にクラスの頭文字、ライバーカードの右下にパワーを表示します。ライバーは7色から複数の色を設定でき、レベルの下から左端に沿って鮮やかな色帯を縦に表示します。画像カードも登録画面から種別と色を設定できます。チャンネルカードにレベルはありません。未設定の項目は表示しません。カード登録の一覧にはユーザーが追加したカードだけを12種類ずつ表示し、検索・種別の絞り込みと「編集」から変更できます。標準カードはデッキ管理のカード一覧から使えます。「デッキ管理」の専用ページで名前付きのデッキを複数保存できます。左にカードの詳細、中央にチャンネルとデッキ、右に追加用カード一覧を表示します。保存は盤面を変更せず、編集画面は開いたままです。盤面の「デッキを選ぶ」から保存デッキを山札とチャンネルへ反映してください。カード登録は両ページで共有します。「画像出力」では、カード画像・名前・ID・枚数を1枚のPNGにまとめます。「TXT出力」でデッキ名・チャンネル・カードのID・名前・枚数・並び順をテキストに保存できます。「TXT読込」で確認後、新しいデッキとして編集できます。標準カード以外を使う場合は、先にそのカードを登録してください。チャンネルの選択肢にはチャンネルカードだけを表示し、山札用のカード一覧には含めません。名前・ID検索、種別・クラスの絞り込み、並べ替えができ、ページ移動後も入力した枚数を保持します。中央のデッキ欄には編集中のカードと枚数を表示し、枚数を直接変更できます。その下には色別枚数と「レベル分布（コストカーブ）」を表示します。レベルごとにカードの枚数を集計し、未設定は別に表示します。チャンネルは含めず、追加・削除・枚数入力に合わせて更新します。編集画面でブラウザの戻るを押すとデッキ一覧へ戻り、未保存なら保存・破棄・編集に戻るを選べます。チャンネルに指定したカードは山札に含めず、手札などから移すこともできません。山札を作り、操作するプレイヤーの下にある「山札と手札」で、プレイヤーごとの「枚引く」から手札を用意します。この欄は選択・効果・履歴タブでも表示します。ターンを進める・元に戻す・やり直す・相手の表示切り替えは「基本操作」にあります。「上から確認」もプレイヤーごとに枚数を指定できます。盤面操作のプレイヤーごとの山札シャッフルで、指定した側の山札を並べ替えます。フィールドのライバーは右クリックでも、その1枚の縦横を切り替えられます。画像は長辺1200px以下に変換します。CSVの見出しはID・カード名・種別・クラス・レベル・パワー・色・タグ・限定・アイリスワン・効果の11項目です。アイリスワンはT、それ以外はFで指定します。デッキ一覧画像の自動切り出しと文字認識は入っていません。</p><h3>盤面を操作する</h3><p>カードをクリックして選択し、ゾーンへドラッグするか、左の「選択」タブから移動します。「選択」と「履歴」の間の「効果」タブでは、選択したカードの効果を読めます。開いたまま別のカードを選ぶと表示が切り替わります。余白からマウスをドラッグすると、盤面や一覧のカードを囲んで範囲選択できます。余白をクリックすると選択を解除し、選択が0枚になると基本操作に戻ります。未選択のカードをそのままドラッグして移動した場合は、移動後も未選択のままです。<kbd>Shift</kbd>＋クリックで同じ場所の連続したカードを選択でき、選択済みのカードは選択を解除します。<kbd>Ctrl</kbd>／<kbd>Cmd</kbd>＋クリックは1枚ずつ追加・解除します。フィールド・手札などのカードや山札・ログの一覧内のカードは、ダブルクリックで内容を拡大確認します。盤面の山札・ログはダブルクリックすると一覧を開きます。山は先頭が一番上です。手札やフィールドなど、別のゾーンから盤面の山札へドラッグすると、山札の一番上に戻ります。カードを同じゾーン内でドラッグすると、離した位置に並べ替えます。同じ位置に戻したときは履歴やリプレイの操作数には加えません。山札の一覧ではドラッグか位置番号の入力で順番を変更できます。一覧や上から確認のカードをダイアログの外へドラッグすると、そのプレイヤーの手札に戻ります。ステージの下の一覧にはステージ本体も表示し、一緒に選択・移動できます。一覧や上から確認でカードの内容を開いたときは、画面上部の戻るボタンで元の画面に戻れます。横向きはカード内の回転表示と「横」表示で確認できます。セットへの移動は初期設定で裏向きになります。セット・ステージは各1枚までです。2枚目を置くと、元のカードを表向き・縦向きでログへ送ります。ログは最後に送ったカードが先頭です。PCでは手札・フィールド・山札・セット・チャンネル・ステージ・ログの見出しをカードの左側に置き、縦方向を詰めています。セット・チャンネル・ステージ・ログは同じ高さに揃えています。手札・山札・ログの枚数は見出しの下に表示し、フィールドとカラーラインの枚数は表示しません。プレイヤーのカウンターは盤面の枠外の右にA・＋・数値・−・B・＋・数値・−の順で縦1列に表示します。自分側は山札・ログの右、相手の全フィールドではカラーラインの右に置き、−／＋で増減できます。通常カードはチャンネル欄へドラッグするか、移動先の「チャンネルの下」で重ねられます。「下 ○枚」で一覧を開き、各カードの「ログへ」で1枚ずつ取り除けます。チャンネルを先に設定してください。カラーラインは上から順番に並びます。基本操作の「カラーカードの初期化」で、両側のカラーカードを裏向きで戻せます。「カラーカードのシャッフル」は、両者のカラーライン上にあるカラーカードの順番を、それぞれランダムに並べ替えます。表裏やにじエリアのカードはそのままで、「元に戻す」で取り消せます。以前の保存データにある旧ゾーンは削除し、中の通常カードをログへ移します。</p><h3>山札を調べる</h3><p>「上から確認」は、指定枚数を見せるだけで山札の順序を変えません。確認したカードを山札の下や別のゾーンへ移すと、そのカードを確認一覧から外します。表示枚数は減り、未確認のカードを追加で見せません。「山札の一覧」はPCでは50枚ずつ、スマートフォンでは24枚ずつ表示し、ページを移っても選択を保持します。一覧のカードを選択し、「自分／相手 の 手札／フィールド／フィールド（横）／セット／ステージ／ログ／チャンネルの下」から送り先を選んで「移動」を押します。「山札の下へ」も使えます。ログからは「ログ」を除く同じ移動先と、「山札の下へ」「山札の上へ」を使えます。チャンネルの下の一覧・詳細からも手札やフィールドなどへ移せますが、同じチャンネルの下への移動は選択肢に含めません。手札へ移すと表向き・縦向きになります。「自分／相手」は操作側を基準にし、山札の上下へのボタンは元のプレイヤーの山札へ戻します。ダブルクリックでめくって確認した画面でも同じ操作ができます。盤面の山札を選ぶと、枚数を指定してドロー・上から確認・上からログへ移動できます。複数枚は選んだ順に並びます。</p><h3>手動のまま残す部分</h3><p>コスト支払い、発動条件、効果の適用、処理順序、構築条件、通常カードの初期配置、ターン開始時処理、勝敗は自動判定しません。7色のカラーカードの初期配置と、デッキ編集で指定したチャンネル1枚を用意します。フェイズのボタンも表示だけを変更します。引き直しは確認表示を挟まず実行し、チャンネルとカラーカードを残して通常カードを山札に集めます。「元に戻す」で取り消せます。「フィールドをすべて縦向きにする」はフィールド内だけに適用します。「次へ」はターン表示を進め、フェイズをスタートに戻します。操作側は切り替えません。ライバーを選ぶとパワーを変更でき、同名の別カードには影響しません。「元のパワーに戻す」で登録値に戻せます。変更したパワー・カード上のカウンター・一時メモは通常の移動では残り、引き直しと初期盤面への復帰でリセットします。手札や山へ移すと縦向きになります。必要に応じてプレイヤーが状態を修正してください。</p><h3>一人回しと相手フィールド</h3><p>初期状態では自分の盤面と、相手のカラーライン・にじエリアを表示します。両側に赤・橙・黄・緑・青・藍・紫を各1枚、裏向きで用意します。カラーカードを選び、同じボタンで「表にする／裏にする」を切り替えられます。カラーライン上のカラーカードは、ダブルクリック・右クリックでもその1枚の表裏を切り替えられます。「同じ色のにじエリアへ」で移動できます。にじエリア全体へのドラッグでも、同じ色の位置に表向きで置けます。空いた色の位置を詰めず、Rを最背面・Vを最前面に重ねます。「次へ」は自分のターン表示を進め、ドローなどの自動処理は行いません。基本操作の「相手の全フィールドを表示」を押すと、1台のPCで両方を操作できます。相手の全フィールドを表示しても「次へ」で操作側は変わりません。操作側は左側のプレイヤーボタンで切り替えます。相手をカラーだけの表示にすると、自分のターン操作に戻ります。相手のカラーライン・にじエリアは引き続き操作でき、他の相手カード・デッキ・カウンターも保持します。表示設定もJSON保存とブラウザ内保存に含めます。</p><p>相手を表示中は通常、操作側の手札だけを見せます。「両方の手札を表示する」で両方を見られます。一覧や拡大から相手の非公開カードも確認できるため、対戦相手から情報を保護する機能ではありません。通信対戦やCPU対戦は入っていません。</p><h3>初期盤面に戻す</h3><p>基本操作の「初期盤面に戻す」で、両側の山札とチャンネルを登録済みのデッキ設定から作り直し、7色をそれぞれのカラーラインに裏向きで戻します。手札・フィールド・セット・ステージ・ログ・にじエリアを空にし、カードのメモとカウンター、プレイヤーのカウンターもリセットします。ターン1のスタートフェイズに戻ります。カード登録、デッキ設定、相手の表示設定は残ります。手札はドローや引き直しで用意してください。「元に戻す」で直前の盤面に戻せます。</p><h3>リプレイを記録する</h3><p>盤面上部の「記録開始」を押して操作し、「記録終了」で完了します。最初の盤面と、その後のカード移動・表裏・縦横・カウンター・ターンなどを記録します。「再生」では一時停止、前後の操作への移動、再生位置を調整できます。「1ステップ」で操作ごとの時間を0.5〜5秒から選べます（初期値1.0秒）。実際の操作時間に関係なく、一定の間隔で進みます。再生中にフェイズが変わると、移動先のフェイズ名を自動でカットイン表示します。通常操作中や記録中には表示しません。山札の「上から確認」「すべて見る」や拡大確認も記録し、再生時にはその時に見たカードを、盤面に重なるカットインで表示します。カードの上に順番、下に名前を表示します。移動後も未確認のカードを追加で見せません。以前のリプレイも再生できますが、記録していなかった確認場面は表示できません。「操作に戻る」で再生前の盤面に戻ります。「リプレイ保存」ではユーザーが追加したカード情報・画像だけを含むJSONを保存し、標準カードはCSVから復元します。「リプレイ読込」で再生できます。通常のJSON保存と自動保存にもリプレイを含めます。1つの記録は${REPLAY_MAX_OPERATIONS}操作・100MBまでです。山札の確認と確認終了も操作数に含みます。画面動画・音声の録画ではなく、盤面操作の再現です。記録し直す前に、残すリプレイを保存してください。</p><h3>テキストカットイン</h3><p>記録中の「テキストカットイン」で、好きな文章を1ステップとして挟めます。記録後も再生位置を選び、「テキストを挿入」でその直後に追加できます。最初の盤面を選ぶと最初の操作の前に挿入します。文章は300文字まで、改行も可能です。テキストの場面では文章の編集と削除ができます。表示時間は「1ステップ」の設定に従い、最後のステップでは停止して表示を残します。カットインの「閉じる」は表示だけを隠し、記録の内容は残します。編集結果も自動保存・JSON保存に含めます。</p><h3>保存と巻き戻し</h3><p>ブラウザ内に自動保存を試みますが、ファイルの移動、別のブラウザ、保存領域の削除や制限によって復元できないことがあります。「JSON保存」でユーザーが追加したカード情報・画像と、デッキ・盤面・メモを保存できます。標準カードの情報は含めず、読込時にCSVから復元します。標準カードに加えた編集や画像もJSONには含めません。「読込」はそのファイルを復元します。履歴欄の「履歴を初期化」で、盤面を保ったまま履歴だけを消せます。元に戻す・やり直すは現在の起動中の直近80操作までです。操作ログは保存しますが、JSON読込後の履歴再生や巻き戻しには対応していません。</p><section class="mobile-only" style="flex-direction:column"><h3>スマートフォンの操作</h3><p>画面下の「基本操作」「選択」「効果」「履歴」で操作欄を開き、「盤面」で戻ります。カードをタップしてから「選択」を開くと、移動や表裏の変更、内容の確認ができます。「複数選択」をオンにするとカードをまとめて選べます。山札・ログの「一覧」からも、1枚を選んで「内容を確認」を開けます。カードが多いゾーンは横にスワイプできます。</p></section><h3>キー操作</h3><p><kbd>D</kbd> ドロー、<kbd>R</kbd> 向きを変更、<kbd>F</kbd> 表裏反転、<kbd>Ctrl</kbd>＋<kbd>Z</kbd> 元に戻す、<kbd>Ctrl</kbd>＋<kbd>X</kbd> やり直す、<kbd>Ctrl</kbd>＋<kbd>S</kbd> JSON保存。入力中やダイアログを開いている間は、盤面のキー操作を止めます。</p><h3>オフライン動作</h3><p>ローカルではフォルダ内のlaunch.batから起動してください。PC内のサーバーを経由して開き、default-cards.csvから標準カードを自動で読み込みます。CSVの取得以外にアプリから通信することはなく、データ保存・画像変換は端末内で行います。アカウントや外部APIは不要です。HTMLファイルを直接開いた以前の保存データは、その画面からJSON保存して、起動後の画面で読み込んでください。公式のカード画像やイラストは同梱していません。</p></div>`, "help")
 }
 function checkState(candidate, images, deep = false) {
     const object = value => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -3568,6 +3585,17 @@ document.addEventListener("change", event => {
     else if (element.id === "movePosition" || element.id === "deckMovePosition") ui.position = element.value
     else if (element.id === "newCardType") {
         syncCardDetailFields({cardType: element.value})
+    }
+    else if (element.hasAttribute("data-catalog-class")) {
+        const id = element.dataset.definition
+        const previous = state.catalog[id]?.className || ""
+        const updated = updateCatalogCardDetail(id, "className", readCardDetailClasses(id))
+        if (updated && (state.catalog[id]?.className || "") !== previous) {
+            const summary = element.closest(".catalog-entry")?.querySelector(".catalog-card-summary")
+            if (summary) summary.textContent = libraryCardSummary(state.catalog[id])
+            const legacy = element.closest("fieldset")?.querySelector(".help-note")
+            if (legacy) legacy.remove()
+        } else if (!updated) element.checked = splitCardClasses(previous).includes(element.value)
     }
     else if (element.dataset.catalogColor) {
         const id = element.dataset.definition

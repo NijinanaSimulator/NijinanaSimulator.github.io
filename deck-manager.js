@@ -47,7 +47,8 @@ function deckDefinitionFaceHTML(definition){
 function deckManagerCardSummary(item){
  const type=textCardType(item),parts=[textCardTypes[type]||'カード']
  if(type!=='channel'&&item.cost!==null&&item.cost!==undefined)parts.push(`レベル ${item.cost}`)
- if(item.className)parts.push(item.className)
+ const classes=cardClasses(item)
+ if(classes.length)parts.push(classes.join('・'))
  if(type==='liver'&&item.power!==null&&item.power!==undefined)parts.push(`パワー ${item.power}`)
  return parts.join(' · ')
 }
@@ -150,7 +151,7 @@ function deckManagerDeckContentsHTML(){
 function deckManagerFilteredCatalog(){
  const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('ja'),terms=normalize(deckManager.query).trim().split(/\s+/).filter(Boolean)
  const channel=deckManagerChannel(deckManager.draft?.channelDefinition)?state.catalog[deckManager.draft.channelDefinition]:null
- const entries=deckManagerEntries().filter(([,item])=>(deckManager.catalogMode==='channel'?textCardType(item)==='channel':textCardType(item)!=='channel')&&(deckManager.catalogMode==='channel'||!deckManager.channelOnly||deckCardAllowedByChannel(item,channel))&&(!deckManager.type||textCardType(item)===deckManager.type)&&(!deckManager.className||item.className===deckManager.className)&&[...deckManager.colors].every(color=>item.colors?.includes(color))&&terms.every(term=>normalize(`${item.name} ${item.sourceCardKey||''} ${item.text||''} ${cardTags(item).map(tag=>`#${tag}`).join(' ')}`).includes(term)))
+ const entries=deckManagerEntries().filter(([,item])=>(deckManager.catalogMode==='channel'?textCardType(item)==='channel':textCardType(item)!=='channel')&&(deckManager.catalogMode==='channel'||!deckManager.channelOnly||deckCardAllowedByChannel(item,channel))&&(!deckManager.type||textCardType(item)===deckManager.type)&&(!deckManager.className||cardClasses(item).includes(deckManager.className))&&[...deckManager.colors].every(color=>item.colors?.includes(color))&&terms.every(term=>normalize(`${item.name} ${item.sourceCardKey||''} ${item.text||''} ${cardTags(item).map(tag=>`#${tag}`).join(' ')}`).includes(term)))
  const direction=deckManager.sortDirection==='desc'?-1:1
  if(deckManager.sort==='registered')return direction===1?entries:entries.reverse()
  return entries.sort((a,b)=>{
